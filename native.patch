@@ -1,0 +1,221 @@
+diff --git a/intr_wrkbnch/lessons.py b/intr_wrkbnch/lessons.py
+index 412b287..f085c87 100644
+--- a/intr_wrkbnch/lessons.py
++++ b/intr_wrkbnch/lessons.py
+@@ -704,3 +704,6 @@ def with_cached_runs(lessons=None, load_runs=None):
+                 runs = cache[s["tool"]] = load_runs(s["tool"])
+             s["cached_run"] = find_cached_run(runs, json.loads(json.dumps(s["inputs"])))
+     return res
++
++from .tools.r79 import R79_LESSON
++LESSONS.insert(0, R79_LESSON)
+diff --git a/intr_wrkbnch/static/ui/js/inspector.js b/intr_wrkbnch/static/ui/js/inspector.js
+index 96796c5..427e86a 100644
+--- a/intr_wrkbnch/static/ui/js/inspector.js
++++ b/intr_wrkbnch/static/ui/js/inspector.js
+@@ -197,6 +197,7 @@ function openAction(w, pane, {tool: name, inputs, note}) {
+       if (!alive()) return;
+       status.textContent = `done${res.run_id ? ` · run #${res.run_id}` : ''}`;
+       renderResult(res, out);
++      if (name === 'r79') out.scrollIntoView({block:'start',behavior:'instant'});
+       if (res.artifacts?.length) loadArtifacts().catch(() => {});
+     } catch (e) {
+       if (!alive()) return;
+@@ -694,15 +695,20 @@ async function buildRun(w, id, live) {
+   rep.type = opn.type = 'button';
+   opn.onclick = () => store.emit('openTool', {name: r.tool, inputs: r.inputs, note: `Inputs copied from run #${id}.`});
+   bar.append(rep, opn); f.append(bar);
+-  const drawable = r.status === 'done' && ((r.tool === 'layer_trajectory_3d' && r.result?.data?.paths) || (r.tool === 'logit_lens' && r.result?.data?.last_top));
++  const drawable = r.status === 'done' && ((r.tool === 'r79' && r.result?.data?.r79) || (r.tool === 'layer_trajectory_3d' && r.result?.data?.paths) || (r.tool === 'logit_lens' && r.result?.data?.last_top));
+   if (drawable) {      // draw / hide its lines above the layers in the 3D view (the scene's overlay list is the other control for this)
+     const tr = el('button', '', ''), sv = el('button', '', 'Save as trajectory set'); tr.type = sv.type = 'button';
+-    const lab = () => { if (!tr.isConnected) return off(); tr.textContent = store.overlayOf('run', +id) ? 'Hide from 3D view' : 'Show in 3D view (above the layers)'; };
++    const lab = () => { if (!tr.isConnected && (r.tool !== 'r79' || tr.textContent)) return off(); tr.textContent = store.overlayOf('run', +id) ? 'Hide from 3D view' : 'Show in 3D view (above the layers)'; };
+     const off = store.on('overlays', lab);
+-    tr.onclick = () => store.overlayToggle('run', +id); lab(); bar.append(tr);
++    tr.onclick = () => {
++      if (r.tool === 'r79' && !store.overlayOf('run',+id)) {
++        store.state.overlays=store.state.overlays.filter(o=>!o.r79);
++        store.overlayAdd('run',+id,{r79:true});
++      } else store.overlayToggle('run',+id);
++    }; lab(); bar.append(tr);
+     sv.title = "Copy this run's lines into a saved trajectory artifact so they survive run-log cleanup";
+     sv.onclick = async () => { sv.disabled = true; try { await store.saveTrajectorySet([+id]); } catch (e) { toast(e.message, 'error'); } finally { sv.disabled = false; } };
+-    bar.append(sv);
++    if (r.tool !== 'r79') bar.append(sv);
+   }
+   const out = section(w, 'Result').appendChild(el('div'));
+   renderResult({run_id: r.id, tool: r.tool, ...(r.result || {})}, out);
+diff --git a/intr_wrkbnch/static/ui/js/main.js b/intr_wrkbnch/static/ui/js/main.js
+index 7db3212..c307578 100644
+--- a/intr_wrkbnch/static/ui/js/main.js
++++ b/intr_wrkbnch/static/ui/js/main.js
+@@ -87,6 +87,9 @@ async function boot() {
+   initInspector($('inspectors'));
+   await Promise.all([loadStatic(), loadArtifacts()]);
+   await poll();
++  if (new URLSearchParams(location.search).get('tool') === 'r79' && store.state.tools.r79) {
++    store.select('tool:r79');
++  }
+   closeDrawers();                                            // a phone starts on the model
+   store.on('selection', closeDrawers); store.on('openTool', closeDrawers);
+   $('scene').addEventListener('pointerdown', closeDrawers);
+diff --git a/intr_wrkbnch/static/ui/js/scene.js b/intr_wrkbnch/static/ui/js/scene.js
+index 67c36d3..2c28356 100644
+--- a/intr_wrkbnch/static/ui/js/scene.js
++++ b/intr_wrkbnch/static/ui/js/scene.js
+@@ -1111,9 +1111,9 @@ export function initScene(el) {
+     for (const ov of st.overlays) {
+       if (ov.kind === 'run') {
+         const d = runCache[ov.id];
+-        if (d === undefined) { runCache[ov.id] = 'loading'; api(`/api/runs/${ov.id}`).then(x => { runCache[ov.id] = x; build(); }).catch(e => { runCache[ov.id] = {}; if (/404|not found|KeyError/i.test(String(e.message))) store.overlayRemove('run', ov.id); else build(); }); continue; }
++        if (d === undefined) { runCache[ov.id] = 'loading'; api(`/api/runs/${ov.id}`).then(x => { runCache[ov.id] = x; build(); if (x.tool === 'r79' && !ov.hidden && st.overlays.includes(ov)) frameView(); }).catch(e => { runCache[ov.id] = {}; if (/404|not found|KeyError/i.test(String(e.message))) store.overlayRemove('run', ov.id); else build(); }); continue; }
+         if (d === 'loading' || !d.tool || ov.hidden) continue;
+-        const kind = d.tool === 'layer_trajectory_3d' ? 'traj' : d.tool === 'logit_lens' ? 'lens' : null;
++        const kind = d.tool === 'r79' ? 'r79' : d.tool === 'layer_trajectory_3d' ? 'traj' : d.tool === 'logit_lens' ? 'lens' : null;
+         if (kind) out.push({ov, kind, data: d.result?.data, label: `run #${ov.id}`, key: `r${ov.id}`});
+       } else if (!ov.hidden && artById(ov.id)?.type === 'trajectory') {
+         const j = fetchArt(ov.id, 'trajectory');
+@@ -1187,27 +1187,70 @@ export function initScene(el) {
+     }
+     legendShow.push(`logit lens (${src}): height = ${useT ? `P(${tok(data.target)})` : 'top-1 probability'} at the last position after each layer · hover a point for the top tokens · click a line to label its top-1 token at every layer`);
+   }
++  // Independent archive scale: never assign the 36 measured values to the live 48 layers.
++  function buildR79(it, base) {
++    const d = it.data?.r79;
++    if (!d || d.K.length !== 36 || d.V.length !== 36) return;
++    const x = l => (l + .5) * xEnd() / 36;
++    const overview = st.view.level === 'model', z = -5, H = overview ? 78 : 7;
++    if (overview) base = Math.max(base, 45);
++    it.color = OVER_COLORS[0]; it.lines = [];
++    const axis = l => new THREE.Vector3(x(l), base, z);
++    tube([axis(0),axis(35)], C.edge, overview ? .52 : .045).material.fog = false;
++    if (overview) {
++      label(new THREE.Vector3(x(17),base+H+6,z),'Qwen3-4B  ·  R79  ·  '+d.arm+' / T   (L0 – L35)',{cls:'trajlbl',dy:-6});
++    }
++    for (let l = 0; l < 36; l++) {
++      if (l % 2 === 0 || l === 35 || l === d.layer)
++        label(axis(l), '4B · L' + l, {cls:'wire',under:true,dy:4,when:lv=>lv !== 'model' || l===d.layer || l===35 || l%8===0,prio:l===d.layer?1:3});
++    }
++    for (const [j,key] of ['K','V'].entries()) {
++      const fk = it.key + key, col = OVER_COLORS[j], lit = focusSel === fk, dim = focusSel != null && !lit;
++      const name = d.arm + ' / T · ' + key;
++      const pts = d[key].map((v,l)=>new THREE.Vector3(x(l),base + H*v/.08,z+j*.9));
++      it.lines.push({fk,name,col});
++      const path = tube(pts,col,overview ? (lit ? 1.55 : 1.08) : (lit ? .17 : .115),{opacity:dim? .16:.98});
++      path.material.fog = false; path.userData={focus:fk,aria:name}; pick.push(path);
++      pts.forEach((p,l)=>{
++        const selected = l===d.layer;
++        const dot = new THREE.Mesh(new THREE.SphereGeometry(overview ? (selected ? 3.8 : 2.2) : (selected ? .48 : .29),10,8),
++          new THREE.MeshBasicMaterial({color:col,fog:false,transparent:dim,opacity:dim? .28:1}));
++        dot.position.copy(p); world.add(dot); pick.push(dot);
++        const val=(d[key][l]*100).toPrecision(5)+'%';
++        dot.userData={r79:{run:it.ov.id,layer:l},aria:'R79 · Qwen3-4B · L'+l+' · '+name+' '+val+' · 点击填入该层'};
++        if(selected || lit) {
++          const n=label(p,key+' '+val,{cls:'trajlbl',dy:j?-9:16,under:!j,when:lv=>selected || lv!=='model',prio:selected?0:4});
++          n.style.setProperty('--chip',col);
++        }
++      });
++    }
++    legendShow.push('R79 · Qwen3-4B 归档 · 上方独立 36 层轴，K / V 相对 T 偏差，纵向 0–8%。与下方当前模型无逐层对应。');
++  }
+   function buildOverlays() {
+     lastItems = overlayItems();
+     const trajs = lastItems.filter(i => i.kind === 'traj'), lenses = lastItems.filter(i => i.kind === 'lens');
+     overTop = 0;
+     if (trajs.length) { trajs.forEach(buildTraj); overTop = TRAJ_Y + TRAJ_S; }
+     if (lenses.length) { const base = trajs.length ? TRAJ_Y + TRAJ_S + 3 : 7.5; lenses.forEach((it, li) => buildLens(it, li, lenses.length, base)); overTop = base + LENS_H; }
++    for (const it of lastItems.filter(i => i.kind === 'r79')) {
++      const base = Math.max(8,overTop+3); buildR79(it,base); overTop=base+7;
++    }
+   }
+   // the overlay list: one row per thing drawn above the model
+   const overName = ov => {
+     if (ov.kind === 'run') { const d = runCache[ov.id], p = d?.inputs?.prompts ? `${d.inputs.prompts.split('\n').filter(Boolean).length} prompts` : '';
++      if (d?.tool === 'r79') return 'R79 · 4B · '+d.inputs.案例+' · #'+ov.id;
+       return d?.tool === 'layer_trajectory_3d' ? `trajectories · run #${ov.id}${p ? ' · ' + p : ''}` : d?.tool === 'logit_lens' ? `logit lens · run #${ov.id} · ${short(String(d.inputs?.prompt ?? '').replace(/\s+/g, ' '), 26)}` : `run #${ov.id}`; }
+     const a = artById(ov.id); return a ? `${a.type === 'trajectory' ? 'saved set' : a.type} #${a.id} · ${short(a.name, 26)}` : `artifact #${ov.id}`;
+   };
+   function renderOver() {
+-    const list = st.overlays, runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool);
++    const list = st.overlays, runs = list.filter(o => o.kind === 'run' && runCache[o.id]?.tool && runCache[o.id].tool !== 'r79');
+     overEl.hidden = !list.length;
+     if (!list.length) { overEl.textContent = ''; return; }
+     overEl.innerHTML = `<div class="so-h"><b>Above the model</b>${runs.length > 1 ? '<button data-act="saveall" title="Copy all run lines into one saved trajectory set">save all as set</button>' : ''}</div>` +
+       list.map(ov => {
+         const k = `${ov.kind}:${ov.id}`, it = lastItems.find(i => i.ov === ov), rot = ov.kind === 'art' && artById(ov.id)?.type === 'rotation';
+-        const chip = rot ? css('--accent') : (it?.color ?? css('--border-strong')), nm = overName(ov), isRun = ov.kind === 'run' && runCache[ov.id]?.tool;
++        const chip = rot ? css('--accent') : (it?.color ?? css('--border-strong')), nm = overName(ov), isRun = ov.kind === 'run' && runCache[ov.id]?.tool && runCache[ov.id].tool !== 'r79';
+         return `<div class="so-row${ov.hidden ? ' off' : ''}" data-k="${k}"><span class="so-chip" style="--chip:${chip}"></span>
+           <button class="so-name" data-act="open" title="Open ${nm.replace(/"/g, '&quot;')} in the inspector">${nm.replace(/</g, '&lt;')}</button>
+           ${rot ? `<button data-act="tile" title="Between the models: small spheres (top rotation plane as a 3D rotation) or flat matrix tiles">${(ov.tile || 'sphere') === 'sphere' ? 'spheres' : 'tiles'}</button>` : ''}
+@@ -1220,7 +1263,7 @@ export function initScene(el) {
+   }
+   overEl.addEventListener('click', async e => {
+     const b = e.target.closest('button'), row = b?.closest('[data-k]');
+-    if (b?.dataset.act === 'saveall') { try { await store.saveTrajectorySet(st.overlays.filter(o => o.kind === 'run' && runCache[o.id]?.tool).map(o => o.id)); } catch (err) { toast(err.message, 'error'); } return; }
++    if (b?.dataset.act === 'saveall') { try { await store.saveTrajectorySet(st.overlays.filter(o => o.kind === 'run' && runCache[o.id]?.tool && runCache[o.id].tool !== 'r79').map(o => o.id)); } catch (err) { toast(err.message, 'error'); } return; }
+     if (b?.dataset.act === 'focus') { const fk = b.dataset.fk; focusSel = focusSel === fk ? null : fk; build(); return; }
+     if (!b || !row) return;
+     const [kind, id] = row.dataset.k.split(':'), ov = store.overlayOf(kind, +id), act = b.dataset.act;
+@@ -1237,9 +1280,15 @@ export function initScene(el) {
+   // lens runs accumulate); runs that already existed at page load are not drawn by themselves
+   const seenRun = {};
+   store.on('runs', () => {
+-    for (const tool of ['layer_trajectory_3d', 'logit_lens']) {
++    for (const tool of ['layer_trajectory_3d', 'logit_lens', 'r79']) {
+       const done = (st.runs || []).filter(x => x.tool === tool && x.status === 'done').sort((a, b) => a.id - b.id), top = done.at(-1)?.id ?? 0;
+       if (seenRun[tool] !== undefined) for (const r of done.filter(x => x.id > seenRun[tool])) {
++        if (tool === 'r79') {
++          st.overlays = st.overlays.filter(o => !(o.kind === 'run' && (o.r79 || runCache[o.id]?.tool === tool)));
++          store.overlayAdd('run', r.id, {r79:true});
++          toast('R79 · Qwen3-4B 归档 · 独立 36 层轴');
++          continue;
++        }
+         if (tool === 'layer_trajectory_3d') st.overlays = st.overlays.filter(o => !(o.kind === 'run' && runCache[o.id]?.tool === tool));
+         store.overlayAdd('run', r.id);
+         toast(`${tool === 'logit_lens' ? 'Logit-lens line' : 'Trajectories'} of run #${r.id} ${tool === 'logit_lens' ? 'is' : 'are'} drawn above the layers (list at the top left of the scene)`);
+@@ -1640,6 +1689,9 @@ export function initScene(el) {
+     if (st.view.level === 'component' && childFrame?.box) return frameBox(childFrame.box, dir);
+     const v = st.view, w = el.clientWidth || 800, h = el.clientHeight || 600, aspect = w / h, t = Math.tan(FOV * Math.PI / 360);
+     let target, width, height = 12;
++    if (v.level === 'model' && lastItems.some(it=>it.kind==='r79')) {
++      return frameBox(new THREE.Box3(new THREE.Vector3(-8,-12,-12),new THREE.Vector3(xEnd()+9,138,13)),dir);
++    }
+     if (v.level === 'model') { target = new THREE.Vector3(nL() * P / 2, 10, 0); width = nL() * P * .9 + 8; height = 38; }
+     else { const s = spanOf(); const front = Number.isFinite(frontZ) ? Math.max(0, frontZ - 14) : 0; target = new THREE.Vector3((clampFirst(v.first) + s / 2) * P, STREAM.y + 1.2, 3 + ghostZ / 2 + front / 2); width = s * P + 8; height = 18 + Math.abs(ghostZ) + front * .6;
+       if (overTop) { target.y += 5 + (overTop - 12) / 2; height += 9 + (overTop - 12); } }
+@@ -1707,6 +1759,13 @@ export function initScene(el) {
+   canvas.addEventListener('pointerup', e => {
+     if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+     const o = hit(e), u = o?.userData;
++    if (u?.r79) {
++      const d=runCache[u.r79.run];
++      const layer=u.r79.layer;
++      store.emit('openTool', {name:'r79',inputs:{...d.inputs,层号:layer},
++        note:'Qwen3-4B 归档 · L'+layer+' · 按 Run 读取本层数值。'});
++      return;
++    }
+     if (u?.focus != null) { focusSel = focusSel === u.focus ? null : u.focus; return build(); }   // focus one trajectory / lens line
+     if (u?.gnode || u?.gedge) return graphClick(u);          // graph: trace paths instead of opening the inspector
+     if (!o && (gsel || focusSel != null)) { gsel = null; focusSel = null; return build(); }          // empty space clears a graph highlight
+@@ -2080,7 +2139,7 @@ export function initScene(el) {
+   function onView() {
+     const key = JSON.stringify(st.view);
+     if (key === lastView) return; lastView = key;
+-    const needsBuild = st.view.level === 'component' || childFrame;
++    const needsBuild = st.view.level === 'component' || childFrame || (st.view.level !== lastLevel && lastItems.some(it=>it.kind==='r79'));
+     const wasComp = lastLevel === 'component'; lastLevel = st.view.level;
+     if (needsBuild) build(); else { updateCtl(); applyLevel(); }
+     frameView(st.view.level === 'component' && !wasComp && childFrame ? DIRC.clone() : null);
+diff --git a/intr_wrkbnch/tool_help.py b/intr_wrkbnch/tool_help.py
+index 9aa2640..72a8f42 100644
+--- a/intr_wrkbnch/tool_help.py
++++ b/intr_wrkbnch/tool_help.py
+@@ -1671,3 +1671,6 @@ HELP["judge_demo_data"] = r"""
+ 
+ **Limits.** The replies come from a few templates, so a high score here shows the tools work, not how a judge does on real model output.
+ """
++
++from .tools.r79 import R79_HELP
++HELP["r79"] = R79_HELP
